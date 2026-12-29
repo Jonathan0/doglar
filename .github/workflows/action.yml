@@ -40,5 +40,27 @@ jobs:
           STOCK_TICKER: ${{ inputs.ticker }}
           TWELVE_DATA_API_KEY: ${{ secrets.API_KEY }}
         run: |
-          python main.py
+          python main.py | tee stock-price-output.txt
+
+      - name: Publish stock price summary
+        if: always()
+        run: |
+          {
+            echo "## Stock Price Report"
+            echo ""
+            echo "**Ticker:** ${{ inputs.ticker || vars.STOCK_TICKER }}"
+            echo ""
+            echo "**Execution time:** $(TZ=America/New_York date '+%Y-%m-%d %I:%M:%S %p %Z')"
+            echo ""
+            echo "### API Output"
+            echo ""
+            if [ -f stock-price-output.txt ]; then
+              echo '```text'
+              cat stock-price-output.txt
+              echo '```'
+            else
+              echo "No stock price output was generated."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
 
