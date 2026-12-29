@@ -4,7 +4,7 @@ on:
   # Run every 5 minutes during the UTC hours
   # that cover the Eastern Time trading session.
   schedule:
-    - cron: "*/5 13-21 * * 1-5"
+    - cron: "*/5 13-23 * * 1-5"
 
   workflow_dispatch:
     inputs:
