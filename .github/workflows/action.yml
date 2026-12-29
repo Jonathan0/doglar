@@ -12,7 +12,7 @@ on:
         description: "Enter a stock ticker symbol (e.g. AAPL)"
         required: true
         type: string
-        default: "AAPL"
+        default: "NVDA"
 
 permissions:
   contents: read
