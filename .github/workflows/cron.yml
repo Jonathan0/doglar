@@ -1,0 +1,35 @@
+
+name: Cron Schedule Test
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cron-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Test scheduled execution
+        run: |
+          echo "GitHub Actions cron test successful!"
+          echo "UTC Time: $(date -u)"
+          echo "New York Time: $(TZ=America/New_York date)"
+
+      - name: Publish execution summary
+        run: |
+          {
+            echo "## Cron Job Test"
+            echo ""
+            echo "<badge>Successful</badge>"
+            echo ""
+            echo "- Schedule: Every 5 minutes"
+            echo "- UTC time: $(date -u)"
+            echo "- New York time: $(TZ=America/New_York date)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
