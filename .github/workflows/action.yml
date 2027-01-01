@@ -37,7 +37,7 @@ jobs:
 
       - name: Get stock price
         env:
-          STOCK_TICKER: ${{ inputs.ticker }}
+          STOCK_TICKER: ${{ inputs.ticker || vars.STOCK_TICKER || 'NVDA' }}
           TWELVE_DATA_API_KEY: ${{ secrets.API_KEY }}
         run: |
           python main.py | tee stock-price-output.txt
