@@ -20,7 +20,7 @@ TZ = ZoneInfo("America/New_York")
 STATE_FILE = Path("portfolio_state.json")
 OUTPUT_DIR = Path("output")
 REPORT_FILE = OUTPUT_DIR / "report.md"
-STARTING_SHARES = 10.0
+DEFAULT_INITIAL_SHARES = 10.0
 DAILY_BARS = 30  # About six calendar weeks of trading sessions
 
 
@@ -120,7 +120,7 @@ def choose_signal(market):
     return "HOLD", "The indicators do not agree strongly enough to enter or exit."
 
 
-def load_or_initialize_state(ticker, price):
+def load_or_initialize_state(ticker, price, initial_shares, initial_purchase_value):
     if STATE_FILE.exists():
         state = json.loads(STATE_FILE.read_text())
         if state.get("ticker") != ticker:
@@ -128,15 +128,29 @@ def load_or_initialize_state(ticker, price):
                 f"portfolio_state.json belongs to {state.get('ticker')}, not {ticker}. "
                 "Use a separate state file/repository for another ticker, or reset the state deliberately."
             )
+        # One-time migration for portfolios created before purchase value was an input.
+        # The supplied total cost becomes the starting cost basis for existing shares.
+        if "initial_purchase_value" not in state:
+            held_shares = float(state.get("shares", 0.0))
+            if held_shares > 0 and initial_purchase_value <= 0:
+                raise ValueError(
+                    "This existing portfolio has no purchase-cost record. Set INITIAL_PURCHASE_VALUE "
+                    "to the total amount originally paid for the shares, then rerun."
+                )
+            state["initial_purchase_value"] = initial_purchase_value
+            state["initial_equity"] = initial_purchase_value + float(state.get("cash", 0.0))
+            state["average_cost"] = (initial_purchase_value / held_shares) if held_shares > 0 else 0.0
+            save_state(state)
         return state, False
 
     state = {
         "ticker": ticker,
         "cash": 0.0,
-        "shares": STARTING_SHARES,
-        "average_cost": price,
-        "initial_shares": STARTING_SHARES,
-        "initial_equity": STARTING_SHARES * price,
+        "shares": initial_shares,
+        "average_cost": (initial_purchase_value / initial_shares) if initial_shares > 0 else 0.0,
+        "initial_shares": initial_shares,
+        "initial_purchase_value": initial_purchase_value,
+        "initial_equity": initial_purchase_value,
         "realized_pnl": 0.0,
         "last_trade": None,
         "initialized_at": datetime.now(TZ).isoformat(),
@@ -226,6 +240,8 @@ def write_report(ticker, market, signal, reason, trade, state, skipped=False):
         "| Metric | Value |",
         "|---|---:|",
         f"| Starting position | {state['initial_shares']:.4f} shares |",
+        f"| Initial purchase value | {market['currency']} {float(state.get('initial_purchase_value', state['initial_equity'])):,.2f} |",
+        f"| Average purchase cost | {market['currency']} {float(state['average_cost']):,.2f} per share |",
         f"| Shares held | {shares:.6f} |",
         f"| Cash | {market['currency']} {cash:,.2f} |",
         f"| Portfolio value | {market['currency']} {equity:,.2f} |",
@@ -241,6 +257,45 @@ def write_report(ticker, market, signal, reason, trade, state, skipped=False):
         "> **Paper trading only.** No real orders are placed. The strategy is a simple educational heuristic, excludes commissions, taxes, slippage, and fractional-share restrictions, and is not a reliable prediction of future prices.",
         "",
     ]
+    json_report = {
+        "ticker": ticker,
+        "run_time": now.isoformat(),
+        "status": "SKIPPED" if skipped else "SUCCESS",
+        "signal": status,
+        "signal_reason": reason,
+        "market": {
+            "currency": market["currency"],
+            "latest_price": price,
+            "previous_close": market["previous_close"],
+            "daily_change_percent": market["quote_change_pct"],
+            "five_minute_change_percent": intraday,
+            "sma_5": market["sma5"],
+            "sma_20": market["sma20"],
+            "rsi_14": market["rsi14"],
+            "latest_daily_bar": market["daily_last_date"],
+            "latest_five_minute_bar": market["intraday_last_time"],
+            "daily_bars_analyzed": market["daily_bars"],
+            "volume": market["volume"],
+        },
+        "portfolio": {
+            "initial_shares": float(state["initial_shares"]),
+            "initial_purchase_value": float(state.get("initial_purchase_value", state["initial_equity"])),
+            "average_purchase_cost_per_share": float(state["average_cost"]),
+            "shares_held": shares,
+            "cash": cash,
+            "market_value": shares * price,
+            "total_portfolio_value": equity,
+            "initial_equity": float(state["initial_equity"]),
+            "realized_profit_loss": float(state["realized_pnl"]),
+            "total_profit_loss": total_pnl,
+            "total_profit_loss_percent": pnl_pct,
+            "last_trade": state.get("last_trade"),
+        },
+        "simulated_action": trade,
+        "paper_trading_only": True,
+    }
+    json_path = OUTPUT_DIR / "report.json"
+    json_path.write_text(json.dumps(json_report, indent=2) + "\n", encoding="utf-8")
     REPORT_FILE.write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
 
@@ -249,12 +304,38 @@ def main():
     ticker = os.getenv("STOCK_TICKER", "NVDA").strip().upper() or "NVDA"
     api_key = os.getenv("TWELVE_DATA_API_KEY")
     market_hours_only = os.getenv("MARKET_HOURS_ONLY", "false").lower() == "true"
+    try:
+        initial_shares = float(os.getenv("INITIAL_SHARES", str(DEFAULT_INITIAL_SHARES)))
+    except ValueError as exc:
+        raise ValueError("INITIAL_SHARES must be a non-negative number.") from exc
+    if initial_shares < 0:
+        raise ValueError("INITIAL_SHARES must be zero or greater.")
+    try:
+        initial_purchase_value = float(os.getenv("INITIAL_PURCHASE_VALUE", "0"))
+    except ValueError as exc:
+        raise ValueError("INITIAL_PURCHASE_VALUE must be a non-negative number.") from exc
+    if initial_purchase_value < 0:
+        raise ValueError("INITIAL_PURCHASE_VALUE must be zero or greater.")
+    if initial_shares > 0 and initial_purchase_value <= 0 and not STATE_FILE.exists():
+        raise ValueError("Set INITIAL_PURCHASE_VALUE to the total amount paid for your initial shares.")
+    if initial_shares == 0 and initial_purchase_value != 0 and not STATE_FILE.exists():
+        raise ValueError("INITIAL_PURCHASE_VALUE must be 0 when INITIAL_SHARES is 0.")
     if not api_key:
         raise RuntimeError("Missing TWELVE_DATA_API_KEY (GitHub secret API_KEY).")
 
     now = datetime.now(TZ)
     if market_hours_only and (now.weekday() >= 5 or not (time(9, 30) <= now.time() <= time(16, 0))):
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        skipped_report = {
+            "ticker": ticker,
+            "run_time": now.isoformat(),
+            "status": "SKIPPED",
+            "reason": "Outside regular US market hours.",
+            "configured_initial_shares": initial_shares,
+            "paper_trading_only": True,
+        }
+        (OUTPUT_DIR / "report.json").write_text(json.dumps(skipped_report, indent=2) + "\n", encoding="utf-8")
         REPORT_FILE.write_text(
             f"## {ticker} Paper-Trading Report\n\n"
             f"Skipped: outside regular US market hours.\n\n"
@@ -265,10 +346,18 @@ def main():
         return
 
     market = get_market_data(ticker, api_key)
+    state, initialized = load_or_initialize_state(
+        ticker, market["price"], initial_shares, initial_purchase_value
+    )
     signal, reason = choose_signal(market)
-    state, initialized = load_or_initialize_state(ticker, market["price"])
+    if signal == "BUY" and float(state["cash"]) <= 0:
+        signal = "HOLD"
+        reason += " Existing cash balance is zero, so the simulator cannot fund an additional purchase."
+    elif signal == "SELL" and float(state["shares"]) <= 0:
+        signal = "HOLD"
+        reason += " No shares are currently held, so there is nothing to sell."
     if initialized:
-        print(f"Initialized paper portfolio with {STARTING_SHARES:g} shares of {ticker}.")
+        print(f"Initialized paper portfolio with {initial_shares:g} shares of {ticker}.")
     state, trade = execute_paper_trade(state, signal, market["price"])
     save_state(state)
     write_report(ticker, market, signal, reason, trade, state)

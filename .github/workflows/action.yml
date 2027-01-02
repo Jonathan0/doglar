@@ -1,29 +1,45 @@
-
 name: Get Stock Price
 
 on:
-  # Uncomment to enable scheduled execution:
+  # Covers the Eastern session in both standard time and daylight time.
+  # main.py performs the exact 9:30 AM–4:00 PM America/New_York check.
   # schedule:
-  #   - cron: "*/5 13-21 * * 1-5"
+  #  - cron: "*/5 13-21 * * 1-5"
 
   workflow_dispatch:
     inputs:
       ticker:
-        description: "Enter a stock ticker symbol (e.g. NVDA)"
+        description: "Ticker symbol to simulate"
         required: true
         type: string
         default: "NVDA"
+      initial_shares:
+        description: "Number of NVDA shares currently held (used only to initialize a new portfolio)"
+        required: true
+        type: number
+        default: 10
+      initial_purchase_value:
+        description: "Total amount originally paid for those shares in USD (e.g. 1200.00)"
+        required: true
+        type: number
+        default: 0
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: nvda-paper-trader
+  cancel-in-progress: false
 
 jobs:
-  get-stock-price:
+  paper-trading:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -35,47 +51,48 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Get stock price and trading analysis
-        id: stock
+      - name: Analyze NVDA and simulate paper trade
         env:
           STOCK_TICKER: ${{ inputs.ticker || vars.STOCK_TICKER || 'NVDA' }}
+          INITIAL_SHARES: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.initial_shares) || vars.INITIAL_SHARES || '10' }}
+          INITIAL_PURCHASE_VALUE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.initial_purchase_value) || vars.INITIAL_PURCHASE_VALUE || '0' }}
           TWELVE_DATA_API_KEY: ${{ secrets.API_KEY }}
-          PYTHONUNBUFFERED: "1"
-        run: |
-          echo "Analyzing ticker: $STOCK_TICKER"
-          python main.py > stock-output.json
+          MARKET_HOURS_ONLY: ${{ github.event_name == 'schedule' }}
+        run: python main.py
 
-      - name: Publish JSON output summary
+      - name: Publish report and JSON to workflow summary
         if: always()
-        env:
-          STOCK_TICKER: ${{ inputs.ticker || vars.STOCK_TICKER || 'NVDA' }}
-          JOB_OUTCOME: ${{ steps.stock.outcome }}
         run: |
-          {
-            echo "# Stock Trading Analysis"
-            echo ""
-            echo "**Ticker:** ${STOCK_TICKER}"
-            echo ""
-            echo "**Execution time:** $(TZ=America/New_York date '+%Y-%m-%d %I:%M:%S %p %Z')"
-            echo ""
-            echo "**Execution status:** ${JOB_OUTCOME}"
-            echo ""
-            echo "## JSON Output"
-            echo ""
+          if [ -f output/report.md ]; then
+            cat output/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Paper-Trading Report" >> "$GITHUB_STEP_SUMMARY"
+            echo "No Markdown report was generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-            if [ -s stock-output.json ]; then
-              if jq empty stock-output.json 2>/dev/null; then
-                echo '```json'
-                jq . stock-output.json
-                echo '```'
-              else
-                echo "**Warning:** Python output is not valid JSON."
-                echo '```text'
-                cat stock-output.json
-                echo '```'
-              fi
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Machine-readable JSON output" >> "$GITHUB_STEP_SUMMARY"
+          if [ -s output/report.json ]; then
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            jq . output/report.json >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No JSON output was generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Save portfolio state to repository
+        if: success()
+        run: |
+          if [ -f portfolio_state.json ]; then
+            git add portfolio_state.json
+            if ! git diff --cached --quiet; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git commit -m "chore: update NVDA paper trading state [skip ci]"
+              git push
             else
-              echo "No JSON output was generated."
+              echo "Portfolio state unchanged; no commit needed."
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
+          else
+            echo "No portfolio state file to save (likely an out-of-hours run)."
+          fi
