@@ -1,15 +1,15 @@
+
 name: Get Stock Price
 
 on:
-  # Run every 5 minutes during the UTC hours
-  # that cover the Eastern Time trading session.
+  # Uncomment to enable scheduled execution:
   # schedule:
-  #  - cron: "*/5 13-21 * * 1-5"
+  #   - cron: "*/5 13-21 * * 1-5"
 
   workflow_dispatch:
     inputs:
       ticker:
-        description: "Enter a stock ticker symbol (e.g. AAPL)"
+        description: "Enter a stock ticker symbol (e.g. NVDA)"
         required: true
         type: string
         default: "NVDA"
@@ -35,32 +35,47 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Get stock price
+      - name: Get stock price and trading analysis
+        id: stock
         env:
           STOCK_TICKER: ${{ inputs.ticker || vars.STOCK_TICKER || 'NVDA' }}
           TWELVE_DATA_API_KEY: ${{ secrets.API_KEY }}
+          PYTHONUNBUFFERED: "1"
         run: |
-          python main.py | tee stock-price-output.txt
+          echo "Analyzing ticker: $STOCK_TICKER"
+          python main.py > stock-output.json
 
-      - name: Publish stock price summary
+      - name: Publish JSON output summary
         if: always()
+        env:
+          STOCK_TICKER: ${{ inputs.ticker || vars.STOCK_TICKER || 'NVDA' }}
+          JOB_OUTCOME: ${{ steps.stock.outcome }}
         run: |
           {
-            echo "## Stock Price Report"
+            echo "# Stock Trading Analysis"
             echo ""
-            echo "**Ticker:** ${{ inputs.ticker || vars.STOCK_TICKER }}"
+            echo "**Ticker:** ${STOCK_TICKER}"
             echo ""
             echo "**Execution time:** $(TZ=America/New_York date '+%Y-%m-%d %I:%M:%S %p %Z')"
             echo ""
-            echo "### API Output"
+            echo "**Execution status:** ${JOB_OUTCOME}"
             echo ""
-            if [ -f stock-price-output.txt ]; then
-              echo '```text'
-              cat stock-price-output.txt
-              echo '```'
+            echo "## JSON Output"
+            echo ""
+
+            if [ -s stock-output.json ]; then
+              if jq empty stock-output.json 2>/dev/null; then
+                echo '```json'
+                jq . stock-output.json
+                echo '```'
+              else
+                echo "**Warning:** Python output is not valid JSON."
+                echo '```text'
+                cat stock-output.json
+                echo '```'
+              fi
             else
-              echo "No stock price output was generated."
+              echo "No JSON output was generated."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-
 
